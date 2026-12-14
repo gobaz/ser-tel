@@ -23,6 +23,7 @@ It uses `pyserial` for serial I/O and `telnetlib3` for Telnet protocol handling.
 - Safe default bind (`127.0.0.1`)
 - Graceful shutdown on `Ctrl+C` / `SIGTERM`
 - Bounded queue for client -> serial backpressure
+- Auto-login: answers `login:` / `Password:` console prompts (default `root` / `admin01`)
 
 ## Why It's Useful
 
@@ -148,6 +149,10 @@ uv run ser-tel \
 --serial-reconnect-delay SERIAL_RECONNECT_DELAY
 --unbuffered-serial / --buffered
 --log-level {DEBUG,INFO,WARNING,ERROR}
+--no-auto-login
+--login-user LOGIN_USER
+--login-password LOGIN_PASSWORD
+--login-retry-delay LOGIN_RETRY_DELAY
 ```
 
 See full help:
@@ -155,6 +160,23 @@ See full help:
 ```bash
 uv run ser-tel --help
 ```
+
+## Auto-login
+
+When the serial output ends with a `login:` prompt (for example
+`device login:`), the bridge sends the user name. If a `Password:` prompt
+follows within 10 seconds, it sends the password. Defaults are `root` /
+`admin01`.
+
+```bash
+ser-tel --login-user admin --login-password secret   # custom credentials
+ser-tel --no-auto-login                              # disable
+```
+
+Login attempts are spaced at least `--login-retry-delay` seconds apart
+(default 2), so wrong credentials do not cause a retry loop. The password is
+never written to the log. Note that a password passed on the command line is
+visible to other local users via the process list.
 
 ## Security Notes
 

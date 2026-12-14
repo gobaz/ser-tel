@@ -20,7 +20,13 @@ SERIAL_LOST_NOTICE = b"\r\n[serial] lost\r\n"
 SERIAL_RECONNECTED_NOTICE = b"\r\n[serial] reconnected\r\n"
 TTYUSB_PORT_BASE = 2000
 TTYACM_PORT_BASE = 3000
-DEFAULT_TTY_DEVICES = ("/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyACM0")
+DEFAULT_TTY_DEVICES = ("/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyUSB2", "/dev/ttyACM0")
+DEFAULT_LOGIN_USER = "root"
+DEFAULT_LOGIN_PASSWORD = "admin01"
+LOGIN_PROMPT_RE = re.compile(rb"login:\s*$", re.IGNORECASE)
+PASSWORD_PROMPT_RE = re.compile(rb"password:\s*$", re.IGNORECASE)
+AUTO_LOGIN_TAIL_SIZE = 256
+AUTO_LOGIN_PASSWORD_WINDOW = 10.0
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,52 @@ class SerialConnectionState:
     serial_was_lost: bool = False
     read_thread: Optional[threading.Thread] = None
     write_thread: Optional[threading.Thread] = None
+
+
+class AutoLogin:
+    """Detect login/password prompts in serial RX and produce credential replies.
+
+    Only used from the serial read thread, so no locking is needed.
+    """
+
+    def __init__(self, user: str, password: str, retry_delay: float):
+        self.user = user.encode("utf-8")
+        self.password = password.encode("utf-8")
+        self.retry_delay = retry_delay
+        self.tail = b""
+        self.sent_user_at: Optional[float] = None
+        self.last_attempt_at: Optional[float] = None
+
+    def reset(self):
+        """Forget buffered output and any in-progress login exchange."""
+        self.tail = b""
+        self.sent_user_at = None
+
+    def feed(self, data: bytes) -> tuple[Optional[str], Optional[bytes]]:
+        """Consume serial RX; return (step, reply) when a prompt must be answered."""
+        self.tail = (self.tail + data)[-AUTO_LOGIN_TAIL_SIZE:]
+        now = time.monotonic()
+
+        if (
+            self.sent_user_at is not None
+            and now - self.sent_user_at <= AUTO_LOGIN_PASSWORD_WINDOW
+            and PASSWORD_PROMPT_RE.search(self.tail)
+        ):
+            self.reset()
+            return "password", self.password + b"\r"
+
+        if LOGIN_PROMPT_RE.search(self.tail):
+            if (
+                self.last_attempt_at is not None
+                and now - self.last_attempt_at < self.retry_delay
+            ):
+                return None, None
+            self.tail = b""
+            self.sent_user_at = now
+            self.last_attempt_at = now
+            return "user", self.user + b"\r"
+
+        return None, None
 
 
 def port_for_device(device: str) -> int:
@@ -134,6 +186,31 @@ def parse_args():
     )
     parser.set_defaults(unbuffered_serial=True)
     parser.add_argument(
+        "-n",
+        "--no-auto-login",
+        dest="auto_login",
+        action="store_false",
+        help="Disable automatic answering of login/password prompts.",
+    )
+    parser.add_argument(
+        "-U",
+        "--login-user",
+        default=DEFAULT_LOGIN_USER,
+        help=f"Auto-login user name (default: {DEFAULT_LOGIN_USER}).",
+    )
+    parser.add_argument(
+        "-P",
+        "--login-password",
+        default=DEFAULT_LOGIN_PASSWORD,
+        help=f"Auto-login password (default: {DEFAULT_LOGIN_PASSWORD}).",
+    )
+    parser.add_argument(
+        "--login-retry-delay",
+        type=float,
+        default=2.0,
+        help="Minimum seconds between auto-login attempts (default: 2.0).",
+    )
+    parser.add_argument(
         "-l",
         "--log-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -150,6 +227,8 @@ def parse_args():
         parser.error("--serial-write-queue-size must be > 0")
     if args.serial_reconnect_delay <= 0:
         parser.error("--serial-reconnect-delay must be > 0")
+    if args.login_retry_delay <= 0:
+        parser.error("--login-retry-delay must be > 0")
 
     devices = args.tty or DEFAULT_TTY_DEVICES
     try:
@@ -188,6 +267,11 @@ class SerialTelnetRepeater:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.server = None
         self.serial_state = SerialConnectionState(serial_lock=threading.Lock())
+        self.auto_login = (
+            AutoLogin(args.login_user, args.login_password, args.login_retry_delay)
+            if args.auto_login
+            else None
+        )
 
     async def run(self):
         """Start workers and serve Telnet clients until stop is requested."""
@@ -316,6 +400,8 @@ class SerialTelnetRepeater:
                         self.bridge.baud,
                         "unbuffered" if self.args.unbuffered_serial else "buffered",
                     )
+                    if self.auto_login is not None:
+                        self.auto_login.reset()
                     if self.serial_state.serial_was_lost:
                         self.serial_state.serial_was_lost = False
                         self._notify_clients(SERIAL_RECONNECTED_NOTICE)
@@ -376,6 +462,26 @@ class SerialTelnetRepeater:
 
             if data and self.loop is not None:
                 self.loop.call_soon_threadsafe(self.broadcast_to_clients, data)
+
+            if data and self.auto_login is not None:
+                self._handle_auto_login(data)
+
+    def _handle_auto_login(self, data):
+        """Answer login/password prompts seen in serial RX."""
+        step, reply = self.auto_login.feed(data)
+        if reply is None:
+            return
+        try:
+            self.serial_write_queue.put_nowait(reply)
+        except queue.Full:
+            logging.warning("%s: auto-login: write queue full", self.bridge.device)
+            return
+        if step == "user":
+            logging.info(
+                "%s: auto-login: sent user %s", self.bridge.device, self.args.login_user
+            )
+        else:
+            logging.info("%s: auto-login: sent password", self.bridge.device)
 
     def serial_write_worker(self):
         """Write client payloads to serial, reconnecting on serial failures."""
