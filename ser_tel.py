@@ -25,6 +25,9 @@ DEFAULT_LOGIN_USER = "root"
 DEFAULT_LOGIN_PASSWORD = "admin01"
 LOGIN_PROMPT_RE = re.compile(rb"login:\s*$", re.IGNORECASE)
 PASSWORD_PROMPT_RE = re.compile(rb"password:\s*$", re.IGNORECASE)
+ACTIVATE_PROMPT_RE = re.compile(
+    rb"please press enter to activate this console\.?\s*$", re.IGNORECASE
+)
 AUTO_LOGIN_TAIL_SIZE = 256
 AUTO_LOGIN_PASSWORD_WINDOW = 10.0
 
@@ -63,6 +66,7 @@ class AutoLogin:
         self.tail = b""
         self.sent_user_at: Optional[float] = None
         self.last_attempt_at: Optional[float] = None
+        self.last_activate_at: Optional[float] = None
 
     def reset(self):
         """Forget buffered output and any in-progress login exchange."""
@@ -81,6 +85,16 @@ class AutoLogin:
         ):
             self.reset()
             return "password", self.password + b"\r"
+
+        if ACTIVATE_PROMPT_RE.search(self.tail):
+            if (
+                self.last_activate_at is not None
+                and now - self.last_activate_at < self.retry_delay
+            ):
+                return None, None
+            self.tail = b""
+            self.last_activate_at = now
+            return "activate", b"\r"
 
         if LOGIN_PROMPT_RE.search(self.tail):
             if (
@@ -476,7 +490,9 @@ class SerialTelnetRepeater:
         except queue.Full:
             logging.warning("%s: auto-login: write queue full", self.bridge.device)
             return
-        if step == "user":
+        if step == "activate":
+            logging.info("%s: auto-login: sent Enter to activate console", self.bridge.device)
+        elif step == "user":
             logging.info(
                 "%s: auto-login: sent user %s", self.bridge.device, self.args.login_user
             )

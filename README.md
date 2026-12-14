@@ -23,7 +23,7 @@ It uses `pyserial` for serial I/O and `telnetlib3` for Telnet protocol handling.
 - Safe default bind (`127.0.0.1`)
 - Graceful shutdown on `Ctrl+C` / `SIGTERM`
 - Bounded queue for client -> serial backpressure
-- Auto-login: answers `login:` / `Password:` console prompts (default `root` / `admin01`)
+- Auto-login: presses Enter on "Please press Enter to activate this console.", then answers `login:` / `Password:` prompts (default `root` / `admin01`)
 
 ## Why It's Useful
 
@@ -163,7 +163,8 @@ uv run ser-tel --help
 
 ## Auto-login
 
-When the serial output ends with a `login:` prompt (for example
+When the console shows `Please press Enter to activate this console.`, the
+bridge sends Enter. When the serial output ends with a `login:` prompt (for example
 `device login:`), the bridge sends the user name. If a `Password:` prompt
 follows within 10 seconds, it sends the password. Defaults are `root` /
 `admin01`.
