@@ -78,9 +78,10 @@ ser-tel --tty /dev/ttyUSB0 --baud 115200
 ```
 
 Without `--tty`, `ser-tel` starts bridges for `/dev/ttyUSB0`,
-`/dev/ttyUSB1`, and `/dev/ttyACM0`. They listen on `127.0.0.1:2000`,
-`127.0.0.1:2001`, and `127.0.0.1:3000`, respectively. Missing devices stay
-in their automatic reconnect loop until they become available.
+`/dev/ttyUSB1`, `/dev/ttyUSB2`, and `/dev/ttyACM0`. They listen on
+`127.0.0.1:2000`, `127.0.0.1:2001`, `127.0.0.1:2002`, and `127.0.0.1:3000`,
+respectively. Missing devices stay in their automatic reconnect loop until they
+become available.
 
 Connect from another terminal:
 
@@ -140,20 +141,24 @@ uv run ser-tel \
 
 ## CLI Options
 
-```text
---tty TTY
---baud BAUD
---host HOST
---chunk-size CHUNK_SIZE
---serial-write-queue-size SERIAL_WRITE_QUEUE_SIZE
---serial-reconnect-delay SERIAL_RECONNECT_DELAY
---unbuffered-serial / --buffered
---log-level {DEBUG,INFO,WARNING,ERROR}
---no-auto-login
---login-user LOGIN_USER
---login-password LOGIN_PASSWORD
---login-retry-delay LOGIN_RETRY_DELAY
-```
+| Option | Default | Description |
+|---|---|---|
+| `-t`, `--tty DEVICE` | `ttyUSB0`, `ttyUSB1`, `ttyUSB2`, `ttyACM0` | Serial device; repeat for multiple bridges |
+| `-B`, `--baud BAUD` | `115200` | Baud rate, shared by all devices |
+| `-h`, `--host HOST` | `127.0.0.1` | Bind address |
+| `-c`, `--chunk-size N` | `1024` | Read/write chunk size in bytes |
+| `-q`, `--serial-write-queue-size N` | `1024` | Queue depth for client -> serial data |
+| `-d`, `--serial-reconnect-delay SECONDS` | `1.0` | Delay between serial reconnect attempts |
+| `-u`, `--unbuffered-serial` | on | Low-latency serial mode |
+| `-b`, `--buffered` | off | Buffered serial mode (excludes `-u`) |
+| `-n`, `--no-auto-login` | auto-login on | Disable auto-login, including console activation |
+| `-U`, `--login-user USER` | `root` | Auto-login user name |
+| `-P`, `--login-password PASSWORD` | `admin01` | Auto-login password |
+| `--login-retry-delay SECONDS` | `2.0` | Minimum time between auto-login attempts |
+| `-l`, `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+| `-?`, `--help` | | Show help and exit |
+
+Note that `-h` sets the host; use `-?` or `--help` for help.
 
 See full help:
 
@@ -163,11 +168,16 @@ uv run ser-tel --help
 
 ## Auto-login
 
-When the console shows `Please press Enter to activate this console.`, the
-bridge sends Enter. When the serial output ends with a `login:` prompt (for example
-`device login:`), the bridge sends the user name. If a `Password:` prompt
-follows within 10 seconds, it sends the password. Defaults are `root` /
-`admin01`.
+Auto-login is enabled by default on every bridge and runs even when no Telnet
+client is connected. It watches the end of the serial output and replies to:
+
+| Serial output ends with | Bridge sends |
+|---|---|
+| `Please press Enter to activate this console.` | Enter |
+| `login:` (for example `device login:`) | User name (default `root`) |
+| `Password:` within 10 seconds of sending the user name | Password (default `admin01`) |
+
+Matching is case-insensitive.
 
 ```bash
 ser-tel --login-user admin --login-password secret   # custom credentials
@@ -175,14 +185,19 @@ ser-tel --no-auto-login                              # disable
 ```
 
 Login attempts are spaced at least `--login-retry-delay` seconds apart
-(default 2), so wrong credentials do not cause a retry loop. The password is
-never written to the log. Note that a password passed on the command line is
-visible to other local users via the process list.
+(default 2). A `login:` prompt that arrives sooner is left unanswered until the
+device sends more output. There is no limit on the number of attempts, so wrong
+credentials are retried each time the prompt returns. Console activation uses
+the same delay but is timed separately.
+
+The password is never written to the log. A password passed on the command line
+is visible to other local users via the process list.
 
 ## Security Notes
 
 - Telnet is unencrypted.
 - Default bind is loopback for safety.
+- Telnet clients are not authenticated. With auto-login enabled, anyone who can connect may get a logged-in console; use `--no-auto-login` to prevent the bridge from logging in.
 - If you bind to a non-loopback host (for example `0.0.0.0`), restrict access with firewall/VPN/isolated network.
 
 ## Troubleshooting

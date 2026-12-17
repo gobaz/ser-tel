@@ -143,7 +143,7 @@ def parse_args():
         help=(
             "TTY device path; repeat for multiple bridges. TCP port is "
             "derived from the device name (ttyUSB0 -> 2000; ttyACM0 -> 3000). "
-            "Default: /dev/ttyUSB0, /dev/ttyUSB1, and /dev/ttyACM0."
+            "Default: /dev/ttyUSB0, /dev/ttyUSB1, /dev/ttyUSB2, and /dev/ttyACM0."
         ),
     )
     parser.add_argument(
