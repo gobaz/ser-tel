@@ -24,6 +24,8 @@ It uses `pyserial` for serial I/O and `telnetlib3` for Telnet protocol handling.
 - Graceful shutdown on `Ctrl+C` / `SIGTERM`
 - Bounded queue for client -> serial backpressure
 - Auto-login: presses Enter on "Please press Enter to activate this console.", then answers `login:` / `Password:` prompts (default `root` / `admin01`)
+- Runtime control socket: turn auto-login on/off and change its credentials per tty without restarting
+- `ser-tel-connect` client: switch tty in place, auto-login hotkeys, and a status line showing every tty
 
 ## Why It's Useful
 
@@ -49,7 +51,7 @@ uv run ser-tel --tty /dev/ttyUSB0 --baud 115200
 
 ## Install Command Globally (uv)
 
-Install `ser-tel` as a persistent shell command:
+Install `ser-tel` and `ser-tel-connect` as persistent shell commands:
 
 ```bash
 uv tool install -e .
@@ -62,6 +64,7 @@ Useful maintenance commands:
 ```bash
 uv tool upgrade ser-split
 uv tool uninstall ser-split
+uv tool install -e . --force   # re-run after moving the checkout or when new commands are added
 ```
 
 ## Run Without uv
@@ -155,6 +158,7 @@ uv run ser-tel \
 | `-U`, `--login-user USER` | `root` | Auto-login user name |
 | `-P`, `--login-password PASSWORD` | `admin01` | Auto-login password |
 | `--login-retry-delay SECONDS` | `2.0` | Minimum time between auto-login attempts |
+| `-s`, `--control-socket PATH` | `$XDG_RUNTIME_DIR/ser-tel.sock` | Runtime control socket; `''` disables it |
 | `-l`, `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `-?`, `--help` | | Show help and exit |
 
@@ -193,10 +197,74 @@ the same delay but is timed separately.
 The password is never written to the log. A password passed on the command line
 is visible to other local users via the process list.
 
+## Interactive Client (`ser-tel-connect`)
+
+`ser-tel-connect` replaces `telnet` for daily use. It connects to one bridge,
+keeps a status line on the bottom row of the terminal, and takes commands
+after the `Ctrl-]` prefix (the same escape key as `telnet`):
+
+```bash
+ser-tel-connect t0     # ttyUSB0 -> port 2000
+ser-tel-connect tt0    # ttyACM0 -> port 3000
+ser-tel-connect 2001   # any port
+```
+
+Status line example (the current tty is shown in reverse video):
+
+```
+1:USB0● 2:USB1○ 3:USB2○ 4:ACM0● │ AL:on root/admin01 │ ^] h help
+```
+
+`●` means the serial device is connected and `○` means it is missing. `AL` is
+the auto-login state of the current tty.
+
+| Keys | Action |
+|---|---|
+| `Ctrl-]` `1`-`9` | Switch this terminal to the Nth tty in the status line |
+| `Ctrl-]` `n` / `p` | Next / previous tty |
+| `Ctrl-]` `a` | Turn auto-login on/off for the current tty |
+| `Ctrl-]` `w` | Pick the auto-login password: a digit chooses a saved one, `n` types a new one |
+| `Ctrl-]` `s` | Hide/show the status line (for full-screen programs such as `vi` or `top`) |
+| `Ctrl-]` `r` | Redraw the status line |
+| `Ctrl-]` `q` | Quit |
+| `Ctrl-]` `Ctrl-]` | Send a literal `Ctrl-]` |
+
+Notes:
+
+- The client reconnects by itself if `ser-tel` restarts.
+- Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
+- Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password.
+- The status line shows the active password. The server still never logs it.
+- The client sets the `SER_TEL` user variable (OSC 1337), which WezTerm can use for tab titles and hotkeys. Other terminals ignore it.
+
+## Control Socket
+
+`ser-tel` listens on a Unix socket (mode `0600`) for JSON-line requests. It is
+what `ser-tel-connect` uses, and is easy to script:
+
+```bash
+sock=$XDG_RUNTIME_DIR/ser-tel.sock
+echo '{"cmd":"status"}' | socat - UNIX-CONNECT:$sock
+echo '{"cmd":"autologin","port":2000,"enabled":"toggle"}' | socat - UNIX-CONNECT:$sock
+echo '{"cmd":"credentials","port":2000,"user":"root","password":"secret"}' | socat - UNIX-CONNECT:$sock
+```
+
+| Request | Effect |
+|---|---|
+| `{"cmd":"status"}` | Reply with every bridge: device, port, `serial_up`, client count, auto-login settings |
+| `{"cmd":"subscribe"}` | Reply with status now and again after every change |
+| `{"cmd":"autologin","port":P,"enabled":true\|false\|"toggle"}` | Turn auto-login on/off for one bridge |
+| `{"cmd":"credentials","port":P,"user":U,"password":W}` | Change user and/or password for one bridge |
+
+Replies are `{"bridges":[...]}` or `{"error":"..."}`. Turning auto-login on or
+changing credentials answers a login prompt that is already on screen right away.
+Settings changed at runtime are lost when `ser-tel` restarts.
+
 ## Security Notes
 
 - Telnet is unencrypted.
 - Default bind is loopback for safety.
+- The control socket is only accessible to your user (mode `0600`), but it reveals and changes auto-login passwords.
 - Telnet clients are not authenticated. With auto-login enabled, anyone who can connect may get a logged-in console; use `--no-auto-login` to prevent the bridge from logging in.
 - If you bind to a non-loopback host (for example `0.0.0.0`), restrict access with firewall/VPN/isolated network.
 

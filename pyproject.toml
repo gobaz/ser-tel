@@ -15,9 +15,10 @@ dependencies = [
 
 [project.scripts]
 ser-tel = "ser_tel:main"
+ser-tel-connect = "ser_tel_client:main"
 
 [tool.setuptools]
-py-modules = ["ser_tel"]
+py-modules = ["ser_tel", "ser_tel_client"]
 
 [tool.pylint.main]
 py-version = "3.12"
@@ -29,3 +30,8 @@ module-rgx = "[a-z_][a-z0-9_-]*$"
 [tool.pylint.design]
 # This service object keeps thread/server/serial state; 12 is intentional.
 max-attributes = 12
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
