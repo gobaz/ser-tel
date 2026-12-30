@@ -200,7 +200,7 @@ is visible to other local users via the process list.
 ## Interactive Client (`ser-tel-connect`)
 
 `ser-tel-connect` replaces `telnet` for daily use. It connects to one bridge,
-keeps a status line on the bottom row of the terminal, and takes commands
+keeps a status line on the top row of the terminal, and takes commands
 after the `Ctrl-]` prefix (the same escape key as `telnet`):
 
 ```bash
@@ -224,7 +224,7 @@ the auto-login state of the current tty.
 | `Ctrl-]` `n` / `p` | Next / previous tty |
 | `Ctrl-]` `a` | Turn auto-login on/off for the current tty |
 | `Ctrl-]` `w` | Pick the auto-login password: a digit chooses a saved one, `n` types a new one |
-| `Ctrl-]` `s` | Hide/show the status line (for full-screen programs such as `vi` or `top`) |
+| `Ctrl-]` `s` | Hide/show the status line (gives the device the full screen) |
 | `Ctrl-]` `r` | Redraw the status line |
 | `Ctrl-]` `q` | Quit |
 | `Ctrl-]` `Ctrl-]` | Send a literal `Ctrl-]` |
@@ -232,6 +232,7 @@ the auto-login state of the current tty.
 Notes:
 
 - The client reconnects by itself if `ser-tel` restarts.
+- The device's screen starts on row 2: the client shifts cursor positioning, scroll regions and cursor position reports by one row, so `clear` and full-screen programs stay below the status line. Hiding the status line (`Ctrl-] s`) turns the shift off.
 - Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
 - Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password.
 - The status line shows the active password. The server still never logs it.

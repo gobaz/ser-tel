@@ -3,7 +3,7 @@
 
 Connects to one ser-tel bridge like `telnet`, but can switch to another bridge
 in place, toggle auto-login and change its password through the ser-tel
-control socket, and keeps a status line on the bottom row of the terminal.
+control socket, and keeps a status line on the top row of the terminal.
 """
 
 import argparse
@@ -46,10 +46,14 @@ REVERSE = "\x1b[7m"
 GREEN = "\x1b[32m"
 RED = "\x1b[31m"
 
-# DECSTBM (set scroll region) or RIS (full reset): may take our bottom row.
-REGION_RE = re.compile(rb"\x1b\[(\d*)(?:;(\d*))?r|\x1bc")
-# Erase display / alternate screen switch: may wipe our status line.
-ERASE_RE = re.compile(rb"\x1b\[[0-2]?J|\x1b\[\?(?:1049|1047|47)[hl]")
+# Complete CSI sequence (params, intermediates, final byte) or RIS (full reset).
+CSI_RE = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])|\x1bc")
+# Unfinished escape sequence at the end of a chunk: held until the rest arrives.
+PARTIAL_CSI_RE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*)?\Z")
+# Cursor position report (reply to ESC[6n) coming from the terminal.
+CPR_RE = re.compile(rb"\x1b\[(\d+);(\d+)R")
+# Alternate screen switches: the new screen lacks our status line.
+SCREEN_SWITCHES = (b"?1049", b"?1047", b"?47")
 
 
 def parse_target(text: str) -> int:
@@ -128,7 +132,7 @@ def find_bridge(bridges, port: int) -> Optional[dict]:
 
 
 def render_status(bridges, port: int, connected: bool, notice: Optional[str], width: int) -> str:
-    """Build the status line text (with SGR colors) for the bottom row."""
+    """Build the status line text (with SGR colors) for the top row."""
     segments = []
     if bridges is None:
         segments += [(f"port {port} ", ""), ("control n/a", DIM)]
@@ -157,21 +161,101 @@ def render_status(bridges, port: int, connected: bool, notice: Optional[str], wi
     return fit_segments(segments, width)
 
 
-def scan_output(data: bytes, rows: int, start: int = 0) -> tuple[bool, bool]:
-    """Return (reclaim_region, redraw) for device output.
+class RowShifter:
+    """Moves the device's screen addressing down by `offset` rows.
 
-    Only matches ending after `start` count (bytes before it were seen already).
-    A scroll region the device sets above our status row is left alone.
+    With the status line on row 1, the device's row N is shown on row N+1:
+    cursor positioning (CUP/HVP/VPA) and scroll regions (DECSTBM) are shifted,
+    resets re-establish our scroll region, and cursor position reports from
+    the terminal are shifted back. With offset 0 everything passes unchanged.
     """
-    reclaim = False
-    for match in REGION_RE.finditer(data):
-        if match.end() <= start:
-            continue
-        bottom = match.group(2)
-        if match.group(0) == b"\x1bc" or not bottom or int(bottom) >= rows - 1:
-            reclaim = True
-    redraw = reclaim or any(m.end() > start for m in ERASE_RE.finditer(data))
-    return reclaim, redraw
+
+    def __init__(self):
+        self.offset = 0
+        self.rows = 0
+        self.held = b""
+
+    def region(self) -> bytes:
+        """Scroll region that excludes the status line."""
+        return f"\x1b[{self.offset + 1};{self.rows}r".encode()
+
+    def feed(self, data: bytes) -> tuple[bytes, bool]:
+        """Translate device output; return (bytes to write, status needs redraw)."""
+        data = self.held + data
+        partial = PARTIAL_CSI_RE.search(data)
+        cut_at = partial.start() if partial else len(data)
+        data, self.held = data[:cut_at], data[cut_at:]
+        redraw = False
+
+        def translate(match):
+            nonlocal redraw
+            out, erased = self._translate(match)
+            redraw = redraw or erased
+            return out
+
+        return CSI_RE.sub(translate, data), redraw
+
+    def release_held(self) -> bytes:
+        """Give up waiting for the rest of a sequence; return it untranslated."""
+        held, self.held = self.held, b""
+        return held
+
+    def _translate(self, match) -> tuple[bytes, bool]:
+        if not self.offset:
+            return match.group(0), False
+        reset = self._translate_reset(match)
+        if reset is not None:
+            return reset
+        return self._translate_position(match), False
+
+    def _translate_reset(self, match) -> Optional[tuple[bytes, bool]]:
+        """Resets, erases and screen switches; None for anything else."""
+        whole = match.group(0)
+        if whole == b"\x1bc":
+            # Full reset: restore our region and start the device at its row 1.
+            return whole + self.region() + f"\x1b[{self.offset + 1};1H".encode(), True
+        params, intermediates, final = match.groups()
+        if intermediates == b"!" and final == b"p":
+            # Soft reset clears the scroll region.
+            return whole + b"\x1b7" + self.region() + b"\x1b8", False
+        if params in SCREEN_SWITCHES and final in (b"h", b"l"):
+            return whole + b"\x1b7" + self.region() + b"\x1b8", True
+        if final == b"J":
+            return whole, params in (b"1", b"2")
+        return None
+
+    def _translate_position(self, match) -> bytes:
+        """Shift CUP/HVP/VPA rows and DECSTBM margins by the offset."""
+        whole = match.group(0)
+        params, intermediates, final = match.groups()
+        if (
+            intermediates
+            or params[:1] in (b"<", b"=", b">", b"?")
+            or final not in (b"H", b"f", b"d", b"r")
+        ):
+            return whole
+        try:
+            values = [int(value) if value else 0 for value in params.split(b";")]
+        except ValueError:
+            return whole
+        if final == b"r":
+            top = max(values[0], 1) + self.offset
+            bottom = values[1] + self.offset if len(values) > 1 and values[1] else self.rows
+            # DECSTBM homes the cursor to the device's row 1, i.e. ours row 2.
+            return f"\x1b[{top};{min(bottom, self.rows)}r\x1b[{self.offset + 1};1H".encode()
+        values[0] = min(max(values[0], 1) + self.offset, self.rows)
+        return f"\x1b[{';'.join(map(str, values))}".encode() + final
+
+    def shift_reports(self, data: bytes) -> bytes:
+        """Translate cursor position reports from the terminal for the device."""
+        if not self.offset:
+            return data
+
+        def shift(match):
+            row = max(int(match.group(1)) - self.offset, 1)
+            return f"\x1b[{row};".encode() + match.group(2) + b"R"
+
+        return CPR_RE.sub(shift, data)
 
 
 def ends_mid_sequence(tail: bytes) -> bool:
@@ -205,8 +289,8 @@ def _ends_mid_utf8(tail: bytes) -> bool:
     return False
 
 
-class StatusScreen:
-    """Owns the terminal's bottom row: scroll region, status drawing, restore."""
+class StatusScreen:  # pylint: disable=too-many-instance-attributes
+    """Owns the terminal's top row: scroll region, status drawing, restore."""
 
     def __init__(self, fd: int):
         self.fd = fd
@@ -214,11 +298,14 @@ class StatusScreen:
         self.visible = True
         self.active = False
         self.tail = b""
-        self.need_region = True
+        self.need_region = False
         self.need_draw = True
         self.line = ""
         self.retry_handle = None
         self.retry_count = 0
+        self.cursor_query = None
+        self.shifter = RowShifter()
+        self.shifter.rows = self.rows
 
     def _size(self) -> tuple[int, int]:
         try:
@@ -240,14 +327,14 @@ class StatusScreen:
             view = view[written:]
 
     def output(self, data: bytes):
-        """Pass device output through and note what it did to our row."""
-        self.write(data)
-        previous = self.tail[-16:]
-        reclaim, redraw = scan_output(previous + data, self.rows, start=len(previous))
-        self.tail = (self.tail + data)[-TAIL_SIZE:]
-        self.need_region = self.need_region or reclaim
+        """Translate and write device output; note whether it hit our row."""
+        out, redraw = self.shifter.feed(data)
+        self.write(out)
+        self.tail = (self.tail + out)[-TAIL_SIZE:]
         self.need_draw = self.need_draw or redraw
         self.retry_count = 0
+        if self.shifter.held:
+            self._schedule_retry()
         self.flush()
 
     def set_line(self, text: str):
@@ -269,8 +356,13 @@ class StatusScreen:
         if ends_mid_sequence(self.tail) and self.retry_count < 5:
             self._schedule_retry()
             return
-        if self.usable:
-            if self.need_region or not self.active:
+        if not self.usable:
+            self._release()
+        elif not self.active:
+            self._query_cursor()
+            return
+        else:
+            if self.need_region:
                 self._set_region()
             self._draw()
         self.need_region = self.need_draw = False
@@ -282,53 +374,84 @@ class StatusScreen:
         def retry():
             self.retry_handle = None
             self.retry_count += 1
+            if self.shifter.held:
+                self.write(self.shifter.release_held())
             self.flush()
 
         self.retry_handle = asyncio.get_running_loop().call_later(0.2, retry)
 
-    def _set_region(self):
-        # IND + CUU leaves a free row under the cursor, keeping its content
-        # position; DECSTBM homes the cursor, hence DECSC/DECRC around it.
-        self.write(b"\x1bD\x1b[A\x1b7" + f"\x1b[1;{self.rows - 1}r".encode() + b"\x1b8")
+    def _query_cursor(self):
+        """Ask where the cursor is before taking row 1 (reply: cursor_reported)."""
+        if self.cursor_query is None:
+            self.write(b"\x1b[6n")
+            self.cursor_query = asyncio.get_running_loop().call_later(
+                0.3, self._claim, None
+            )
+
+    def cursor_reported(self, row: int) -> bool:
+        """Handle a cursor position report; False if we did not ask for one."""
+        if self.cursor_query is None:
+            return False
+        self.cursor_query.cancel()
+        self._claim(row)
+        return True
+
+    async def settle(self):
+        """Wait (briefly) until the status line has taken row 1."""
+        for _ in range(50):
+            if self.cursor_query is None:
+                return
+            await asyncio.sleep(0.01)
+
+    def _claim(self, cursor_row: Optional[int]):
+        """Take row 1 for the status line and shift the device below it."""
+        self.cursor_query = None
+        if self.active or not self.usable:
+            return
+        if cursor_row == 1:
+            # Push the cursor's line down instead of drawing over it.
+            self.write(b"\x1b7\x1b[L\x1b8\x1b[B")
         self.active = True
+        self.shifter.offset = 1
+        self._set_region()
+        self._draw()
+        self.need_region = self.need_draw = False
+
+    def _set_region(self):
+        # DECSTBM homes the cursor, hence DECSC/DECRC around it.
+        self.shifter.rows = self.rows
+        self.write(b"\x1b7" + self.shifter.region() + b"\x1b8")
 
     def _draw(self):
-        self.write(
-            b"\x1b7"
-            + f"\x1b[{self.rows};1H{RESET}\x1b[2K{self.line}{RESET}".encode()
-            + b"\x1b8"
-        )
+        self.write(b"\x1b7" + f"\x1b[1;1H{RESET}\x1b[2K{self.line}{RESET}".encode() + b"\x1b8")
 
-    def _release(self, rows: int):
-        """Give the whole screen back and blank our old row."""
+    def _release(self):
+        """Give the whole screen back and blank our row."""
         if self.active:
-            self.write(b"\x1b7\x1b[r" + f"\x1b[{rows};1H\x1b[2K".encode() + b"\x1b8")
+            self.write(b"\x1b7\x1b[r\x1b[1;1H\x1b[2K\x1b8")
             self.active = False
+            self.shifter.offset = 0
 
     def resize(self):
         """Follow a terminal size change."""
-        old_rows = self.rows
         self.rows, self.cols = self._size()
-        if self.active and old_rows <= self.rows:
-            self._release(old_rows)
-        self.active = False
+        self.shifter.rows = self.rows
         self.force()
 
     def toggle(self):
         """Hide or show the status line."""
-        if self.visible:
-            self._release(self.rows)
-            self.visible = False
-        else:
-            self.visible = True
-            self.force()
+        self.visible = not self.visible
+        self.force()
 
     def restore(self):
         """Leave the terminal as we found it."""
-        if self.retry_handle is not None:
-            self.retry_handle.cancel()
-            self.retry_handle = None
-        self._release(self.rows)
+        for handle in (self.retry_handle, self.cursor_query):
+            if handle is not None:
+                handle.cancel()
+        self.retry_handle = self.cursor_query = None
+        if self.shifter.held:
+            self.write(self.shifter.release_held())
+        self._release()
 
 
 class ControlLink:
@@ -633,7 +756,10 @@ class Client:
         if not data:
             self.quit()
             return
-        self.keys.feed(data)
+        match = CPR_RE.search(data)
+        if match and self.screen.cursor_reported(int(match.group(1))):
+            data = data[: match.start()] + data[match.end() :]
+        self.keys.feed(self.screen.shifter.shift_reports(data))
 
     def _on_resize(self):
         self.screen.resize()
@@ -646,9 +772,15 @@ class Client:
         loop.add_signal_handler(signal.SIGWINCH, self._on_resize)
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, self.quit)
-        self.update_status()
         control_task = asyncio.create_task(self.control.run(self.done))
         try:
+            self.update_status()
+            await self.screen.settle()
+            # Give the control link a moment so the first screen shows tty names.
+            for _ in range(30):
+                if self.control.bridges is not None:
+                    break
+                await asyncio.sleep(0.01)
             await self._session_loop()
         finally:
             control_task.cancel()
