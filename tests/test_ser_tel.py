@@ -127,3 +127,24 @@ def test_default_control_socket_path(monkeypatch, tmp_path):
     assert ser_tel.default_control_socket_path() == str(tmp_path / "ser-tel.sock")
     monkeypatch.delenv("XDG_RUNTIME_DIR")
     assert ser_tel.default_control_socket_path().startswith("/tmp/ser-tel-")
+
+
+def test_unavailable_serial_warns_once_per_outage(monkeypatch, caplog):
+    """Retries for a missing device are logged at DEBUG after one warning."""
+    repeater = make_repeater(serial_reconnect_delay=0.001)
+    attempts = []
+
+    def fail_open():
+        attempts.append(1)
+        if len(attempts) >= 5:
+            repeater.stop_event.set()
+        raise ser_tel.serial.SerialException("could not open port")
+
+    monkeypatch.setattr(repeater, "_open_serial", fail_open)
+    caplog.set_level("DEBUG")
+    assert repeater._get_or_reconnect_serial() is None  # pylint: disable=protected-access
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    debugs = [r for r in caplog.records if "still unavailable" in r.getMessage()]
+    assert len(attempts) == 5
+    assert len(warnings) == 1 and "serial unavailable" in warnings[0].getMessage()
+    assert len(debugs) == 4

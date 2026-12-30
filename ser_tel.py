@@ -79,7 +79,8 @@ class SerialConnectionState:
 
     serial_lock: threading.Lock
     ser: Optional[serial.Serial] = None
-    next_reconnect_log_at: float = 0.0
+    # True once this outage was reported; repeats are logged at DEBUG only.
+    outage_logged: bool = False
     serial_was_lost: bool = False
     read_thread: Optional[threading.Thread] = None
     write_thread: Optional[threading.Thread] = None
@@ -503,6 +504,7 @@ class SerialTelnetRepeater:
 
         if reason:
             self.serial_state.serial_was_lost = True
+            self.serial_state.outage_logged = True
             logging.warning(
                 "%s: serial disconnected (%s). Reconnecting every %.1fs...",
                 self.bridge.device,
@@ -525,22 +527,24 @@ class SerialTelnetRepeater:
             try:
                 opened = self._open_serial()
             except (serial.SerialException, OSError, ValueError) as exc:
-                now = time.monotonic()
-                if now >= self.serial_state.next_reconnect_log_at:
+                if self.serial_state.outage_logged:
+                    logging.debug("%s: serial still unavailable (%s)", self.bridge.device, exc)
+                else:
+                    self.serial_state.outage_logged = True
                     logging.warning(
-                        "%s: serial unavailable (%s). Retrying in %.1fs...",
+                        "%s: serial unavailable (%s). Retrying every %.1fs; "
+                        "repeats are logged at DEBUG level.",
                         self.bridge.device,
                         exc,
                         self.args.serial_reconnect_delay,
                     )
-                    self.serial_state.next_reconnect_log_at = now + 5.0
                 time.sleep(self.args.serial_reconnect_delay)
                 continue
 
             with self.serial_state.serial_lock:
                 if self.serial_state.ser is None:
                     self.serial_state.ser = opened
-                    self.serial_state.next_reconnect_log_at = 0.0
+                    self.serial_state.outage_logged = False
                     logging.info(
                         "Serial connected: %s @ %d (%s mode)",
                         self.bridge.device,

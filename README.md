@@ -19,6 +19,7 @@ It uses `pyserial` for serial I/O and `telnetlib3` for Telnet protocol handling.
 - Easy to automate from scripts and CI jobs (plain TCP/Telnet endpoint)
 - Low-latency serial mode enabled by default
 - Automatic serial reconnect when device disappears/reappears
+- A missing device is reported once per outage; the retries are logged only with `--log-level DEBUG`
 - Clients get short in-band notices: `[serial] lost` and `[serial] reconnected`
 - Safe default bind (`127.0.0.1`)
 - Graceful shutdown on `Ctrl+C` / `SIGTERM`
