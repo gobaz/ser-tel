@@ -10,8 +10,8 @@ from ser_tel_client import (
     ends_mid_sequence,
     load_passwords,
     parse_target,
-    RowShifter,
     render_status,
+    scan_output,
 )
 
 SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -57,53 +57,19 @@ def test_render_status_content_and_width():
     assert "control n/a" in render_status(None, 2000, True, None, 80)
 
 
-def make_shifter(offset=1, rows=40):
-    """RowShifter as used with the status line on row 1."""
-    shifter = RowShifter()
-    shifter.offset, shifter.rows = offset, rows
-    return shifter
-
-
-def test_row_shifter_moves_addressing_down():
-    """Cursor positioning and scroll regions land one row lower."""
-    shifter = make_shifter()
-    assert shifter.feed(b"\x1b[H\x1b[J$ ") == (b"\x1b[2H\x1b[J$ ", False)
-    moved = shifter.feed(b"\x1b[5;10H\x1b[3;1f\x1b[7d")
-    assert moved == (b"\x1b[6;10H\x1b[4;1f\x1b[8d", False)
-    assert shifter.feed(b"\x1b[40;1H") == (b"\x1b[40;1H", False)
-    assert shifter.feed(b"\x1b[r") == (b"\x1b[2;40r\x1b[2;1H", False)
-    assert shifter.feed(b"\x1b[1;24r") == (b"\x1b[2;25r\x1b[2;1H", False)
-    styled = b"\x1b[1;31mred\x1b[0m\x1b[?25l"
-    assert shifter.feed(styled) == (styled, False)
-
-
-def test_row_shifter_resets_and_redraws():
-    """Erases and screen switches that hit row 1 ask for a redraw."""
-    shifter = make_shifter()
-    assert shifter.feed(b"\x1b[2J") == (b"\x1b[2J", True)
-    assert shifter.feed(b"\x1b[J") == (b"\x1b[J", False)
-    assert shifter.feed(b"\x1bc") == (b"\x1bc\x1b[2;40r\x1b[2;1H", True)
-    assert shifter.feed(b"\x1b[?1049h") == (b"\x1b[?1049h\x1b7\x1b[2;40r\x1b8", True)
-    assert shifter.feed(b"\x1b[!p") == (b"\x1b[!p\x1b7\x1b[2;40r\x1b8", False)
-
-
-def test_row_shifter_holds_split_sequences_and_passes_when_off():
-    """A sequence split across chunks is translated once complete."""
-    shifter = make_shifter()
-    assert shifter.feed(b"abc\x1b[1") == (b"abc", False)
-    assert shifter.feed(b"0;5H") == (b"\x1b[11;5H", False)
-    assert shifter.feed(b"\x1b") == (b"", False)
-    assert shifter.release_held() == b"\x1b"
-    off = make_shifter(offset=0)
-    assert off.feed(b"\x1b[H\x1b[r\x1bc") == (b"\x1b[H\x1b[r\x1bc", False)
-
-
-def test_cursor_reports_shift_back():
-    """The device sees its own coordinates in cursor position reports."""
-    assert make_shifter().shift_reports(b"\x1b[10;5R") == b"\x1b[9;5R"
-    # Shift+F3 (ESC[1;2R) looks like a report for row 1 and stays unchanged.
-    assert make_shifter().shift_reports(b"\x1b[1;2R") == b"\x1b[1;2R"
-    assert make_shifter(offset=0).shift_reports(b"\x1b[10;5R") == b"\x1b[10;5R"
+def test_scan_output():
+    """Region resets reclaim our rows; smaller device regions are respected."""
+    bottom = 38  # 40-row terminal minus separator and status rows
+    assert scan_output(b"\x1b[r", bottom) == (True, True)
+    assert scan_output(b"\x1bc", bottom) == (True, True)
+    assert scan_output(b"\x1b[1;40r", bottom) == (True, True)
+    assert scan_output(b"\x1b[1;38r", bottom) == (False, False)
+    assert scan_output(b"\x1b[1;24r", bottom) == (False, False)
+    assert scan_output(b"\x1b[H\x1b[J", bottom) == (False, True)
+    assert scan_output(b"\x1b[?1049l", bottom) == (False, True)
+    assert scan_output(b"plain text\r\n", bottom) == (False, False)
+    # Matches that end inside the already-seen prefix are not counted again.
+    assert scan_output(b"\x1b[rabc", bottom, start=4) == (False, False)
 
 
 def test_ends_mid_sequence():

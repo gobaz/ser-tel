@@ -200,7 +200,8 @@ is visible to other local users via the process list.
 ## Interactive Client (`ser-tel-connect`)
 
 `ser-tel-connect` replaces `telnet` for daily use. It connects to one bridge,
-keeps a status line on the top row of the terminal, and takes commands
+keeps a status line on the bottom row of the terminal (with a blank row above
+it), and takes commands
 after the `Ctrl-]` prefix (the same escape key as `telnet`):
 
 ```bash
@@ -232,7 +233,7 @@ the auto-login state of the current tty.
 Notes:
 
 - The client reconnects by itself if `ser-tel` restarts.
-- The device's screen starts on row 2: the client shifts cursor positioning, scroll regions and cursor position reports by one row, so `clear` and full-screen programs stay below the status line. Hiding the status line (`Ctrl-] s`) turns the shift off.
+- Device output scrolls above the two reserved rows, so it goes to the terminal's scrollback as usual and copied text never contains the status line.
 - Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
 - Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password. Delete entries with `Ctrl-]` `w` `d` and a digit, or edit the file.
 - The status line shows the active password. The server still never logs it.
