@@ -1,66 +1,82 @@
-# ser-split
+# ser-tel
 
-Lightweight serial-to-multi-client Telnet bridge in Python.
+Lightweight serial-to-multi-client Telnet bridge in Python, with an
+interactive client for daily console work. The Python package is named
+`ser-split`.
 
-`ser-tel` opens one or more serial ports and shares each one with multiple
-Telnet clients:
+- **`ser-tel`** (server) opens one or more serial ports and shares each one with
+  any number of Telnet clients: client input goes to serial TX, serial RX is
+  broadcast to every client.
+- **`ser-tel-connect`** (client) replaces `telnet`. It connects to one bridge,
+  shows a status line with every tty, and switches tty or changes auto-login
+  with `Ctrl-]` hotkeys.
 
-- Client input -> serial TX
-- Serial RX -> broadcast to all connected clients
-
-It uses `pyserial` for serial I/O and `telnetlib3` for Telnet protocol handling.
+It uses `pyserial` for serial I/O and `telnetlib3` for the Telnet protocol.
 
 ## Features
 
-- Multi-client Telnet server
-- Multi-serial support: repeat `--tty` to create an independent bridge per device
-- Predictable TCP ports: `/dev/ttyUSB0` uses `2000`; `/dev/ttyACM0` uses `3000`
-- Multiple clients can watch and interact with the same serial session at once
-- Easy to automate from scripts and CI jobs (plain TCP/Telnet endpoint)
-- Low-latency serial mode enabled by default
-- Automatic serial reconnect when device disappears/reappears
-- A missing device is reported once per outage; the retries are logged only with `--log-level DEBUG`
-- Clients get short in-band notices: `[serial] lost` and `[serial] reconnected`
-- Safe default bind (`127.0.0.1`)
-- Graceful shutdown on `Ctrl+C` / `SIGTERM`
-- Bounded queue for client -> serial backpressure
-- Auto-login: presses Enter on "Please press Enter to activate this console.", then answers `login:` / `Password:` prompts (default `root` / `admin01`)
-- Runtime control socket: turn auto-login on/off and change its credentials per tty without restarting
-- `ser-tel-connect` client: switch tty in place, auto-login hotkeys, and a status line showing every tty
+Server:
+
+- Multi-serial: repeat `--tty` to run an independent bridge per device
+- Predictable TCP ports: `ttyUSBN` uses `2000 + N`, `ttyACMN` uses `3000 + N`
+- Multiple clients can watch and type into the same serial session at once
+- Low-latency serial mode by default; bounded queue for client -> serial backpressure
+- Automatic serial reconnect when a device disappears and comes back. A missing device is reported once per outage; retries are logged only with `--log-level DEBUG`
+- In-band notices for Telnet clients: `[serial] lost` and `[serial] reconnected`
+- Auto-login: presses Enter on "Please press Enter to activate this console.", then answers `login:` / `Password:` (default `root` / `admin01`)
+- Control socket: query status and turn auto-login on/off or change its credentials per tty while running
+- Safe default bind (`127.0.0.1`); graceful shutdown on `Ctrl+C` / `SIGTERM`
+
+Client:
+
+- Status line with every tty, its serial state, and the current tty's auto-login settings
+- Switch tty in place, toggle auto-login, and pick, type or delete saved passwords with `Ctrl-]` hotkeys
+- Reconnects by itself when `ser-tel` restarts; works as a plain Telnet client without the control socket
 
 ## Why It's Useful
 
-- Team debugging: one person can type commands while others monitor live output.
-- Fast automation: use shell scripts, Python, or test harnesses against a stable TCP port instead of direct serial device handling.
+- Team debugging: one person types commands while others watch live output.
+- Fast automation: scripts, Python or test harnesses use a stable TCP port instead of the serial device.
 - Tool interoperability: works with standard clients (`telnet`, terminal apps, custom TCP clients).
 
 ## Requirements
 
 - Python `>= 3.12`
-- Dependencies:
-  - `pyserial>=3.5`
-  - `telnetlib3>=4.0.2`
+- `pyserial>=3.5`, `telnetlib3>=4.0.2`
+- Linux (or another POSIX system) for the client and the control socket
 
 ## Quick Start (uv)
 
-This project is managed with `uv`, so this is the recommended workflow:
+This project is managed with `uv`:
 
 ```bash
 uv sync
-uv run ser-tel --tty /dev/ttyUSB0 --baud 115200
+uv run ser-tel --tty /dev/ttyUSB0      # terminal 1: start the bridge
+uv run ser-tel-connect t0              # terminal 2: connect (ttyUSB0 -> port 2000)
 ```
 
-## Install Command Globally (uv)
+Without `--tty`, `ser-tel` starts bridges for `/dev/ttyUSB0`, `/dev/ttyUSB1`,
+`/dev/ttyUSB2` and `/dev/ttyACM0` on `127.0.0.1:2000`, `2001`, `2002` and
+`3000`. Missing devices stay in the reconnect loop until they appear.
 
-Install `ser-tel` and `ser-tel-connect` as persistent shell commands:
+Any Telnet client works too:
+
+```bash
+telnet 127.0.0.1 2000
+```
+
+## Install
+
+### As global commands (uv)
 
 ```bash
 uv tool install -e .
 uv tool update-shell
 ser-tel --help
+ser-tel-connect --help
 ```
 
-Useful maintenance commands:
+Maintenance:
 
 ```bash
 uv tool upgrade ser-split
@@ -68,82 +84,50 @@ uv tool uninstall ser-split
 uv tool install -e . --force   # re-run after moving the checkout or when new commands are added
 ```
 
-## Run Without uv
+### Without uv
 
-You can run the script with standard Python tooling too.
-`requirements.txt` contains the runtime dependencies (`pyserial`, `telnetlib3`).
+`requirements.txt` holds the runtime dependencies:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pip install -e .
-ser-tel --tty /dev/ttyUSB0 --baud 115200
+ser-tel --tty /dev/ttyUSB0
 ```
 
-Without `--tty`, `ser-tel` starts bridges for `/dev/ttyUSB0`,
-`/dev/ttyUSB1`, `/dev/ttyUSB2`, and `/dev/ttyACM0`. They listen on
-`127.0.0.1:2000`, `127.0.0.1:2001`, `127.0.0.1:2002`, and `127.0.0.1:3000`,
-respectively. Missing devices stay in their automatic reconnect loop until they
-become available.
-
-Connect from another terminal:
+The client also runs straight from a checkout, without installing:
 
 ```bash
-telnet 127.0.0.1 2000
+.venv/bin/python ser_tel_client.py t0
 ```
 
-## Multiple Serial Devices
+## Server (`ser-tel`)
 
-Repeat `--tty` for every device. Each device is served independently and
-uses a TCP port derived from its device number: `ttyUSBN` uses `2000 + N`, and
-`ttyACMN` uses `3000 + N`:
+### Multiple serial devices
+
+Repeat `--tty` for every device. Each one is served independently on a port
+derived from its device number:
 
 ```bash
-uv run ser-tel \
-  --tty /dev/ttyUSB0 \
-  --tty /dev/ttyACM0
+uv run ser-tel --tty /dev/ttyUSB0 --tty /dev/ttyACM0
 ```
 
-This starts `/dev/ttyUSB0` at `127.0.0.1:2000` and `/dev/ttyACM0` at
-`127.0.0.1:3000`. The baud rate is `115200` by default and applies to every
-configured device; set a different shared value with `--baud`.
+This serves `/dev/ttyUSB0` on `127.0.0.1:2000` and `/dev/ttyACM0` on
+`127.0.0.1:3000`. Only `ttyUSBN` and `ttyACMN` names are accepted, because the
+number sets the port: `/dev/ttyUSB42` uses `2042`, `/dev/ttyACM42` uses `3042`.
+The baud rate (default `115200`) applies to every device; change it with
+`--baud`.
 
-Only `ttyUSBN` and `ttyACMN` device names are accepted because the suffix
-determines the TCP port. For example, `/dev/ttyUSB42` uses TCP port `2042` and
-`/dev/ttyACM42` uses TCP port `3042`.
-
-## Common Usage
-
-Using `uv` workflow:
-
-Default low-latency mode:
+### Common usage
 
 ```bash
-uv run ser-tel \
-  --tty /dev/ttyUSB0 \
-  --baud 115200
+uv run ser-tel --tty /dev/ttyUSB0 --buffered        # buffered serial mode
+uv run ser-tel --tty /dev/ttyUSB0 --host 0.0.0.0    # all interfaces (trusted networks only)
+uv run ser-tel --log-level DEBUG                    # include reconnect attempts in the log
 ```
 
-Use buffered serial mode:
-
-```bash
-uv run ser-tel \
-  --tty /dev/ttyUSB0 \
-  --baud 115200 \
-  --buffered
-```
-
-Expose on all interfaces (trusted networks only):
-
-```bash
-uv run ser-tel \
-  --tty /dev/ttyUSB0 \
-  --baud 115200 \
-  --host 0.0.0.0
-```
-
-## CLI Options
+### CLI options
 
 | Option | Default | Description |
 |---|---|---|
@@ -155,26 +139,20 @@ uv run ser-tel \
 | `-d`, `--serial-reconnect-delay SECONDS` | `1.0` | Delay between serial reconnect attempts |
 | `-u`, `--unbuffered-serial` | on | Low-latency serial mode |
 | `-b`, `--buffered` | off | Buffered serial mode (excludes `-u`) |
-| `-n`, `--no-auto-login` | auto-login on | Disable auto-login, including console activation |
-| `-U`, `--login-user USER` | `root` | Auto-login user name |
-| `-P`, `--login-password PASSWORD` | `admin01` | Auto-login password |
+| `-n`, `--no-auto-login` | auto-login on | Start with auto-login off on every bridge, including console activation |
+| `-U`, `--login-user USER` | `root` | Initial auto-login user name |
+| `-P`, `--login-password PASSWORD` | `admin01` | Initial auto-login password |
 | `--login-retry-delay SECONDS` | `2.0` | Minimum time between auto-login attempts |
-| `-s`, `--control-socket PATH` | `$XDG_RUNTIME_DIR/ser-tel.sock` | Runtime control socket; `''` disables it |
+| `-s`, `--control-socket PATH` | `$XDG_RUNTIME_DIR/ser-tel.sock` | Control socket; `''` disables it |
 | `-l`, `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `-?`, `--help` | | Show help and exit |
 
-Note that `-h` sets the host; use `-?` or `--help` for help.
+Note that `-h` sets the host; use `--help` (or `-?`, quoted as `'-?'` in zsh) for help.
 
-See full help:
+### Auto-login
 
-```bash
-uv run ser-tel --help
-```
-
-## Auto-login
-
-Auto-login is enabled by default on every bridge and runs even when no Telnet
-client is connected. It watches the end of the serial output and replies to:
+Auto-login is on by default for every bridge and runs even when no client is
+connected. It watches the end of the serial output and replies to:
 
 | Serial output ends with | Bridge sends |
 |---|---|
@@ -186,24 +164,24 @@ Matching is case-insensitive.
 
 ```bash
 ser-tel --login-user admin --login-password secret   # custom credentials
-ser-tel --no-auto-login                              # disable
+ser-tel --no-auto-login                              # start with auto-login off
 ```
 
 Login attempts are spaced at least `--login-retry-delay` seconds apart
 (default 2). A `login:` prompt that arrives sooner is left unanswered until the
-device sends more output. There is no limit on the number of attempts, so wrong
-credentials are retried each time the prompt returns. Console activation uses
-the same delay but is timed separately.
+device sends more output. There is no limit on attempts, so wrong credentials
+are retried each time the prompt returns. Console activation uses the same
+delay but is timed separately.
+
+Each bridge's auto-login can be turned on/off and given new credentials while
+running, from `ser-tel-connect` or the control socket. Turning it on or
+changing credentials answers a login prompt that is already on screen right
+away. Runtime changes are lost when `ser-tel` restarts.
 
 The password is never written to the log. A password passed on the command line
 is visible to other local users via the process list.
 
-## Interactive Client (`ser-tel-connect`)
-
-`ser-tel-connect` replaces `telnet` for daily use. It connects to one bridge,
-keeps a status line on the bottom row of the terminal (with a blank row above
-it), and takes commands
-after the `Ctrl-]` prefix (the same escape key as `telnet`):
+## Client (`ser-tel-connect`)
 
 ```bash
 ser-tel-connect t0     # ttyUSB0 -> port 2000
@@ -211,40 +189,110 @@ ser-tel-connect tt0    # ttyACM0 -> port 3000
 ser-tel-connect 2001   # any port
 ```
 
-Status line example (the current tty is shown in reverse video):
+| Option | Default | Description |
+|---|---|---|
+| `target` | | `tN` (port `2000+N`), `ttN` (port `3000+N`) or a TCP port |
+| `--host HOST` | `127.0.0.1` | `ser-tel` host |
+| `-s`, `--control-socket PATH` | `$XDG_RUNTIME_DIR/ser-tel.sock` | Control socket of the server |
+| `--log-file FILE` | none | Write a debug log (nothing is logged otherwise) |
+
+### Status line
+
+The bottom row shows the status line, with a blank row above it:
 
 ```
 1:USB0● 2:USB1○ 3:USB2○ 4:ACM0● │ AL:on root/admin01 │ ^] h help
 ```
 
-`●` means the serial device is connected and `○` means it is missing. `AL` is
-the auto-login state of the current tty.
+- The current tty is shown in reverse video.
+- `●` means its serial device is connected and `○` means it is missing.
+- `AL` is the auto-login state of the current tty, with its user and password.
+- The right part shows help, prompts and short messages.
+
+Device output scrolls above the two reserved rows. It goes to the terminal's
+scrollback as usual, and copied text never contains the status line. While the
+status line is shown, the client leaves out its `[USB0 :2000]` connect marker
+and the server's `[serial] lost` / `[serial] reconnected` notices, because the
+status line already shows them. With the status line hidden, both appear as
+usual.
+
+### Keys
+
+All commands start with `Ctrl-]`, the same escape key as `telnet`:
 
 | Keys | Action |
 |---|---|
 | `Ctrl-]` `1`-`9` | Switch this terminal to the Nth tty in the status line |
 | `Ctrl-]` `n` / `p` | Next / previous tty |
 | `Ctrl-]` `a` | Turn auto-login on/off for the current tty |
-| `Ctrl-]` `w` | Pick the auto-login password: a digit chooses a saved one, `n` types a new one, `d` then a digit deletes a saved one |
+| `Ctrl-]` `w` | Auto-login password picker (below) |
 | `Ctrl-]` `s` | Hide/show the status line (gives the device the full screen) |
 | `Ctrl-]` `r` | Redraw the status line |
+| `Ctrl-]` `h` | Show the key help |
 | `Ctrl-]` `q` | Quit |
 | `Ctrl-]` `Ctrl-]` | Send a literal `Ctrl-]` |
 
-Notes:
+Esc or any other key after `Ctrl-]` cancels.
 
-- The client reconnects by itself if `ser-tel` restarts.
-- While the status line is shown, the client doesn't print its `[USB0 :2000]` connect marker or the server's `[serial] lost` / `[serial] reconnected` notices, because the status line already shows them. With the status line hidden, both appear as usual.
-- Device output scrolls above the two reserved rows, so it goes to the terminal's scrollback as usual and copied text never contains the status line.
-- Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
-- Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password. Delete entries with `Ctrl-]` `w` `d` and a digit, or edit the file.
-- The status line shows the active password. The server still never logs it.
-- The client sets the `SER_TEL` user variable (OSC 1337), which WezTerm can use for tab titles and hotkeys. Other terminals ignore it.
+### Auto-login passwords
+
+`Ctrl-]` `w` opens the picker for the current tty:
+
+```
+password: 1:admin01 2:Hunter2  n:new  d:delete  Esc:cancel
+```
+
+- A digit sets that password.
+- `n` types a new one (masked; Enter sets it, Esc cancels). The new password is also saved.
+- `d` then a digit deletes a saved password. The picker stays open.
+
+Saved passwords live in `~/.config/ser-tel/passwords` (`$XDG_CONFIG_HOME` is
+respected), one per line, mode `0600`. The list holds up to 9 entries in the
+picker and starts with the server's current password. You can also edit the
+file; the picker re-reads it each time it opens.
+
+### Notes
+
+- Without the control socket (older server, `-s ''`, or a different socket path), the client works as a plain Telnet client and the status line shows `control n/a`.
+- Full-screen programs on the device (`vi`, `top`) may draw over the bottom rows; `Ctrl-]` `r` redraws and `Ctrl-]` `s` hides the status line.
+- The status line shows the active password; the server still never logs it.
+- The client sets the `SER_TEL` user variable (OSC 1337) to the current device, for WezTerm tab titles and hotkeys. Other terminals ignore it.
+
+### WezTerm hotkeys (optional)
+
+These WezTerm bindings send the `Ctrl-]` sequences, but only in panes running
+`ser-tel-connect`. In other panes the key passes through unchanged. Add them to
+`~/.wezterm.lua` after `config.keys` is set:
+
+```lua
+local function ser_tel_key(key, sequence)
+	return {
+		key = key,
+		mods = "CTRL|ALT",
+		action = wezterm.action_callback(function(window, pane)
+			local device = pane:get_user_vars().SER_TEL
+			if device and #device > 0 then
+				window:perform_action(wezterm.action.SendString(sequence), pane)
+			else
+				window:perform_action(wezterm.action.SendKey({ key = key, mods = "CTRL|ALT" }), pane)
+			end
+		end),
+	}
+end
+
+for i = 1, 9 do
+	table.insert(config.keys, ser_tel_key(tostring(i), "\x1d" .. i)) -- switch tty
+end
+table.insert(config.keys, ser_tel_key("a", "\x1da")) -- auto-login on/off
+table.insert(config.keys, ser_tel_key("w", "\x1dw")) -- password picker
+```
 
 ## Control Socket
 
-`ser-tel` listens on a Unix socket (mode `0600`) for JSON-line requests. It is
-what `ser-tel-connect` uses, and is easy to script:
+`ser-tel` listens on a Unix socket for JSON-line requests. It's what
+`ser-tel-connect` uses, and it's easy to script. The default path is
+`$XDG_RUNTIME_DIR/ser-tel.sock`, or `/tmp/ser-tel-<uid>.sock` without
+`XDG_RUNTIME_DIR`. The socket has mode `0600`.
 
 ```bash
 sock=$XDG_RUNTIME_DIR/ser-tel.sock
@@ -260,27 +308,55 @@ echo '{"cmd":"credentials","port":2000,"user":"root","password":"secret"}' | soc
 | `{"cmd":"autologin","port":P,"enabled":true\|false\|"toggle"}` | Turn auto-login on/off for one bridge |
 | `{"cmd":"credentials","port":P,"user":U,"password":W}` | Change user and/or password for one bridge |
 
-Replies are `{"bridges":[...]}` or `{"error":"..."}`. Turning auto-login on or
-changing credentials answers a login prompt that is already on screen right away.
-Settings changed at runtime are lost when `ser-tel` restarts.
+Replies are `{"bridges":[...]}` or `{"error":"..."}`. Bridges are addressed by
+TCP port.
+
+A stale socket file left by a crashed server is replaced at startup. If another
+running `ser-tel` already owns the socket, the second one logs a warning and
+runs without a control socket. Give it its own path with `-s`.
+
+## Development
+
+```bash
+uv sync                                                # includes pytest
+uv run pytest -q                                       # all tests
+uv run pytest tests/test_client.py::test_scan_output   # one test
+uv run --with pylint pylint $(git ls-files '*.py')     # lint, as in CI
+```
+
+CI (`.github/workflows/pylint.yml`) runs pylint and pytest on Python 3.12 and 3.13.
+
+To try things without hardware, use a pty pair as a fake device:
+
+```bash
+socat -d -d pty,raw,echo=0,link=/tmp/ttyUSB9 pty,raw,echo=0,link=/tmp/devUSB9 &
+uv run ser-tel -t /tmp/ttyUSB9 -l DEBUG &
+uv run ser-tel-connect t9              # port 2009
+printf 'box login: ' > /tmp/devUSB9    # play the device side
+```
 
 ## Security Notes
 
 - Telnet is unencrypted.
-- Default bind is loopback for safety.
-- The control socket is only accessible to your user (mode `0600`), but it reveals and changes auto-login passwords.
-- Telnet clients are not authenticated. With auto-login enabled, anyone who can connect may get a logged-in console; use `--no-auto-login` to prevent the bridge from logging in.
-- If you bind to a non-loopback host (for example `0.0.0.0`), restrict access with firewall/VPN/isolated network.
+- The default bind is loopback for safety.
+- Telnet clients are not authenticated. With auto-login on, anyone who can connect may get a logged-in console; use `--no-auto-login` to stop the bridge from logging in.
+- The control socket is accessible only to your user (mode `0600`), but it reveals and changes auto-login passwords.
+- If you bind to a non-loopback host (for example `0.0.0.0`), restrict access with a firewall, VPN or isolated network.
 
 ## Troubleshooting
 
-- `Permission denied` on serial device:
-  - Check device path (`/dev/ttyUSB0`, `/dev/ttyACM0`, etc.)
-  - Ensure your user has serial device access (often `dialout` group on Linux)
+- `Permission denied` on the serial device:
+  - Check the device path (`/dev/ttyUSB0`, `/dev/ttyACM0`, etc.)
+  - Make sure your user has serial access (often the `dialout` group on Linux)
 - No data received:
-  - Verify baud rate and serial settings on the target device
-  - If USB serial was unplugged, reconnect it and wait for auto-reconnect attempts
-  - Test raw serial quickly with `picocom`, `screen` etc.
-- Telnet connects but shell is weird:
-  - Confirm remote endpoint over serial is actually a shell/console
-  - Try resetting terminal on remote side (`stty sane`, TERM settings) if needed
+  - Verify the baud rate and serial settings of the target device
+  - If the USB serial adapter was unplugged, plug it back in and wait for the reconnect
+  - Test the raw serial line with `picocom`, `screen`, etc.
+- `ser-tel-connect` shows `control n/a`:
+  - The server is older than the control socket, was started with `-s ''`, or uses a different socket path; pass the same path with `-s`
+  - Another `ser-tel` owns the socket (see the server log)
+- The status line is overwritten or missing after a full-screen program: press `Ctrl-]` `r`, or hide it with `Ctrl-]` `s` while that program runs
+- The installed `ser-tel` fails with `ModuleNotFoundError: No module named 'ser_tel'`: the tool still points at an old checkout path; run `uv tool install -e . --force` in the current checkout
+- Telnet connects but the shell is weird:
+  - Confirm the serial endpoint is actually a shell/console
+  - Try resetting the terminal on the remote side (`stty sane`, `TERM` settings)
