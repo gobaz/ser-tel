@@ -55,6 +55,63 @@ def add_control_socket_argument(parser: argparse.ArgumentParser, help_text: str)
     )
 
 
+def default_autologin_state_path() -> str:
+    """Where per-tty auto-login settings are remembered between runs."""
+    state_home = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state"
+    )
+    return os.path.join(state_home, "ser-tel", "autologin.json")
+
+
+class AutoLoginStore:
+    """Per-tty auto-login settings in a JSON file (mode 0600), keyed by device.
+
+    Each save re-reads the file and replaces only one device's entry, so
+    several ser-tel instances serving different ttys can share the file.
+    """
+
+    FIELDS = (("enabled", bool), ("user", str), ("password", str))
+
+    def __init__(self, path: str):
+        self.path = Path(path)
+
+    def load(self) -> dict:
+        """Return {device: settings}; a missing or unreadable file gives {}."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            logging.warning("ignoring auto-login state %s: %s", self.path, exc)
+            return {}
+        if not isinstance(data, dict):
+            logging.warning("ignoring auto-login state %s: not a JSON object", self.path)
+            return {}
+        return {
+            device: entry
+            for device, entry in data.items()
+            if isinstance(entry, dict)
+            and all(isinstance(entry.get(key), kind) for key, kind in self.FIELDS)
+        }
+
+    def save(self, device: str, settings: dict) -> bool:
+        """Remember one device's settings; returns False (and warns) on failure."""
+        data = self.load()
+        data[device] = {key: settings[key] for key, _ in self.FIELDS}
+        temp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            os.replace(temp, self.path)
+        except OSError as exc:
+            logging.warning("could not save auto-login state %s: %s", self.path, exc)
+            return False
+        return True
+
+
 async def read_lines(reader: asyncio.StreamReader):
     """Yield lines from a stream until EOF."""
     while True:
@@ -306,6 +363,16 @@ def parse_args():
         default=2.0,
         help="Minimum seconds between auto-login attempts (default: 2.0).",
     )
+    parser.add_argument(
+        "--autologin-state",
+        default=default_autologin_state_path(),
+        metavar="PATH",
+        help=(
+            "File remembering each tty's auto-login on/off, user and password "
+            "between runs; saved settings override -n/-U/-P for that tty. "
+            "Empty string disables it (default: %(default)s)."
+        ),
+    )
     add_control_socket_argument(
         parser,
         "Unix socket for runtime status/control (used by ser-tel-connect); "
@@ -358,7 +425,8 @@ def format_peer(peername):
 class SerialTelnetRepeater:
     """Bridge one serial port to many concurrent Telnet clients."""
 
-    def __init__(self, args, bridge: BridgeConfig):
+    def __init__(self, args, bridge: BridgeConfig, store: Optional[AutoLoginStore] = None,
+                 saved: Optional[dict] = None):
         self.args = args
         self.bridge = bridge
         self.stop_event = threading.Event()
@@ -368,12 +436,22 @@ class SerialTelnetRepeater:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.server = None
         self.serial_state = SerialConnectionState(serial_lock=threading.Lock())
+        # Remembered settings for this tty win over the command-line defaults.
+        saved = saved or {}
         self.auto_login = AutoLogin(
-            args.login_user,
-            args.login_password,
+            saved.get("user", args.login_user),
+            saved.get("password", args.login_password),
             args.login_retry_delay,
-            enabled=args.auto_login,
+            enabled=saved.get("enabled", args.auto_login),
         )
+        if saved:
+            logging.info(
+                "%s: auto-login restored (%s, user %s)",
+                bridge.device,
+                "on" if saved["enabled"] else "off",
+                saved["user"],
+            )
+        self.store = store
         # Called on the event loop whenever status() may have changed.
         self.on_status_change: Optional[Callable[[], None]] = None
 
@@ -406,6 +484,7 @@ class SerialTelnetRepeater:
         logging.info(
             "%s: auto-login %s", self.bridge.device, "enabled" if enabled else "disabled"
         )
+        self._remember_auto_login()
         self._status_changed()
         self._handle_auto_login(b"")
 
@@ -417,8 +496,14 @@ class SerialTelnetRepeater:
             self.bridge.device,
             self.auto_login.user_name,
         )
+        self._remember_auto_login()
         self._status_changed()
         self._handle_auto_login(b"")
+
+    def _remember_auto_login(self):
+        """Save this tty's auto-login settings for the next run."""
+        if self.store is not None:
+            self.store.save(self.bridge.device, self.auto_login.snapshot())
 
     async def run(self):
         """Start workers and serve Telnet clients until stop is requested."""
@@ -939,7 +1024,12 @@ def main():
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    repeaters = [SerialTelnetRepeater(args, bridge) for bridge in args.bridges]
+    store = AutoLoginStore(args.autologin_state) if args.autologin_state else None
+    saved = store.load() if store is not None else {}
+    repeaters = [
+        SerialTelnetRepeater(args, bridge, store, saved.get(bridge.device))
+        for bridge in args.bridges
+    ]
 
     def handle_signal(_signum, _frame):
         """Signal callback: request a clean asynchronous shutdown."""

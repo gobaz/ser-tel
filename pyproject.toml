@@ -35,3 +35,7 @@ max-attributes = 12
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pylint.format]
+# The server is intentionally a single module (bridge, auto-login, control socket).
+max-module-lines = 1200

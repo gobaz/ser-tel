@@ -25,6 +25,7 @@ Server:
 - In-band notices for Telnet clients: `[serial] lost` and `[serial] reconnected`
 - Auto-login: presses Enter on "Please press Enter to activate this console.", then answers `login:` / `Password:` (default `root` / `admin01`)
 - Control socket: query status and turn auto-login on/off or change its credentials per tty while running
+- Each tty's auto-login on/off, user and password are remembered between runs
 - Safe default bind (`127.0.0.1`); graceful shutdown on `Ctrl+C` / `SIGTERM`
 
 Client:
@@ -139,10 +140,11 @@ uv run ser-tel --log-level DEBUG                    # include reconnect attempts
 | `-d`, `--serial-reconnect-delay SECONDS` | `1.0` | Delay between serial reconnect attempts |
 | `-u`, `--unbuffered-serial` | on | Low-latency serial mode |
 | `-b`, `--buffered` | off | Buffered serial mode (excludes `-u`) |
-| `-n`, `--no-auto-login` | auto-login on | Start with auto-login off on every bridge, including console activation |
-| `-U`, `--login-user USER` | `root` | Initial auto-login user name |
-| `-P`, `--login-password PASSWORD` | `admin01` | Initial auto-login password |
+| `-n`, `--no-auto-login` | auto-login on | Auto-login off, including console activation, for ttys with no saved settings |
+| `-U`, `--login-user USER` | `root` | Auto-login user name for ttys with no saved settings |
+| `-P`, `--login-password PASSWORD` | `admin01` | Auto-login password for ttys with no saved settings |
 | `--login-retry-delay SECONDS` | `2.0` | Minimum time between auto-login attempts |
+| `--autologin-state PATH` | `~/.local/state/ser-tel/autologin.json` | Remembered per-tty auto-login settings; `''` disables saving |
 | `-s`, `--control-socket PATH` | `$XDG_RUNTIME_DIR/ser-tel.sock` | Control socket; `''` disables it |
 | `-l`, `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `-?`, `--help` | | Show help and exit |
@@ -176,7 +178,19 @@ delay but is timed separately.
 Each bridge's auto-login can be turned on/off and given new credentials while
 running, from `ser-tel-connect` or the control socket. Turning it on or
 changing credentials answers a login prompt that is already on screen right
-away. Runtime changes are lost when `ser-tel` restarts.
+away.
+
+### Remembered settings
+
+Every change is saved per tty (keyed by device path, for example
+`/dev/ttyUSB0`) to `~/.local/state/ser-tel/autologin.json` (`$XDG_STATE_HOME`
+is respected; mode `0600`). The next `ser-tel` start restores them and logs
+`auto-login restored (on|off, user ...)` for each tty.
+
+- Saved settings win over `-n`, `-U` and `-P`. Those options only apply to ttys that have nothing saved yet.
+- To go back to the command-line defaults for a tty, delete its entry from the file (or the whole file) while `ser-tel` is stopped.
+- `--autologin-state ''` turns saving and restoring off.
+- Several `ser-tel` instances serving different ttys can share the file: each save rewrites only its own tty's entry.
 
 The password is never written to the log. A password passed on the command line
 is visible to other local users via the process list.
@@ -341,6 +355,7 @@ printf 'box login: ' > /tmp/devUSB9    # play the device side
 - The default bind is loopback for safety.
 - Telnet clients are not authenticated. With auto-login on, anyone who can connect may get a logged-in console; use `--no-auto-login` to stop the bridge from logging in.
 - The control socket is accessible only to your user (mode `0600`), but it reveals and changes auto-login passwords.
+- Remembered auto-login passwords are stored in plain text in `~/.local/state/ser-tel/autologin.json` (mode `0600`), like the client's saved password list.
 - If you bind to a non-loopback host (for example `0.0.0.0`), restrict access with a firewall, VPN or isolated network.
 
 ## Troubleshooting
@@ -356,6 +371,7 @@ printf 'box login: ' > /tmp/devUSB9    # play the device side
   - The server is older than the control socket, was started with `-s ''`, or uses a different socket path; pass the same path with `-s`
   - Another `ser-tel` owns the socket (see the server log)
 - The status line is overwritten or missing after a full-screen program: press `Ctrl-]` `r`, or hide it with `Ctrl-]` `s` while that program runs
+- A tty ignores `-U`/`-P`/`-n`: it has remembered settings; delete its entry in `~/.local/state/ser-tel/autologin.json` while `ser-tel` is stopped
 - The installed `ser-tel` fails with `ModuleNotFoundError: No module named 'ser_tel'`: the tool still points at an old checkout path; run `uv tool install -e . --force` in the current checkout
 - Telnet connects but the shell is weird:
   - Confirm the serial endpoint is actually a shell/console

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import ser_tel
-from ser_tel import AutoLogin, BridgeConfig, ControlServer, SerialTelnetRepeater
+from ser_tel import AutoLogin, AutoLoginStore, BridgeConfig, ControlServer, SerialTelnetRepeater
 
 
 def make_args(**overrides):
@@ -148,3 +148,47 @@ def test_unavailable_serial_warns_once_per_outage(monkeypatch, caplog):
     assert len(attempts) == 5
     assert len(warnings) == 1 and "serial unavailable" in warnings[0].getMessage()
     assert len(debugs) == 4
+
+
+def test_autologin_store_roundtrip_and_merge(tmp_path):
+    """Saving one tty keeps the others; the file is private."""
+    path = tmp_path / "state" / "autologin.json"
+    store = AutoLoginStore(str(path))
+    assert store.load() == {}
+    usb = {"enabled": False, "user": "root", "password": "a"}
+    acm = {"enabled": True, "user": "admin", "password": "b", "clients": 3}
+    assert store.save("/dev/ttyUSB0", usb)
+    assert AutoLoginStore(str(path)).save("/dev/ttyACM0", acm)
+    assert store.load() == {
+        "/dev/ttyUSB0": usb,
+        "/dev/ttyACM0": {"enabled": True, "user": "admin", "password": "b"},
+    }
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_autologin_store_ignores_bad_data(tmp_path, caplog):
+    """A corrupt file or malformed entries never break startup."""
+    path = tmp_path / "autologin.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert AutoLoginStore(str(path)).load() == {}
+    assert "ignoring auto-login state" in caplog.text
+    path.write_text(
+        json.dumps({"/dev/ttyUSB0": {"enabled": "yes"}, "/dev/ttyUSB1": 5}), encoding="utf-8"
+    )
+    assert AutoLoginStore(str(path)).load() == {}
+
+
+def test_repeater_restores_and_remembers_autologin(tmp_path):
+    """Saved settings beat -n/-U/-P; runtime changes are written back."""
+    store = AutoLoginStore(str(tmp_path / "autologin.json"))
+    saved = {"enabled": False, "user": "admin", "password": "saved"}
+    bridge = BridgeConfig(device="/dev/ttyUSB0", baud=115200, port=2000)
+    repeater = SerialTelnetRepeater(make_args(), bridge, store, saved)
+    assert repeater.status()["autologin"] == saved
+
+    repeater.set_auto_login_enabled(True)
+    repeater.set_auto_login_credentials(None, "new")
+    assert store.load() == {"/dev/ttyUSB0": {"enabled": True, "user": "admin", "password": "new"}}
+
+    other = SerialTelnetRepeater(make_args(), BridgeConfig("/dev/ttyUSB1", 115200, 2001), store)
+    assert other.status()["autologin"] == {"enabled": True, "user": "root", "password": "admin01"}
