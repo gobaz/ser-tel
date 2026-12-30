@@ -234,6 +234,7 @@ the auto-login state of the current tty.
 Notes:
 
 - The client reconnects by itself if `ser-tel` restarts.
+- While the status line is shown, the client doesn't print its `[USB0 :2000]` connect marker or the server's `[serial] lost` / `[serial] reconnected` notices, because the status line already shows them. With the status line hidden, both appear as usual.
 - Device output scrolls above the two reserved rows, so it goes to the terminal's scrollback as usual and copied text never contains the status line.
 - Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
 - Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password. Delete entries with `Ctrl-]` `w` `d` and a digit, or edit the file.

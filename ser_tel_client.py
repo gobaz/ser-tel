@@ -24,6 +24,8 @@ from typing import Optional
 import telnetlib3
 
 from ser_tel import (
+    SERIAL_LOST_NOTICE,
+    SERIAL_RECONNECTED_NOTICE,
     TTYACM_PORT_BASE,
     TTYUSB_PORT_BASE,
     add_control_socket_argument,
@@ -69,6 +71,11 @@ def parse_target(text: str) -> int:
     if not 0 < port <= 65535:
         raise ValueError(f"port {port} is outside the valid range")
     return port
+
+
+def strip_serial_notices(data: bytes) -> bytes:
+    """Drop ser-tel's in-band "[serial] lost/reconnected" lines."""
+    return data.replace(SERIAL_LOST_NOTICE, b"").replace(SERIAL_RECONNECTED_NOTICE, b"")
 
 
 def short_name(device: str) -> str:
@@ -625,6 +632,10 @@ class Client:
         encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
         self.screen.write(f"\x1b]1337;SetUserVar=SER_TEL={encoded}\x07".encode())
 
+    def _status_shows_serial(self) -> bool:
+        """True when the status line already tells whether serial is up."""
+        return self.screen.usable and self.control.bridges is not None
+
     def current_password(self) -> Optional[str]:
         """Auto-login password of the current bridge, if known."""
         bridge = find_bridge(self.control.bridges, self.port)
@@ -767,16 +778,21 @@ class Client:
 
             self.writer = writer
             self.set_user_var()
-            bridge = find_bridge(self.control.bridges, port)
-            name = short_name(bridge["device"]) if bridge else "port"
-            self.screen.output(f"\r\n{DIM}[{name} :{port}]{RESET}\r\n".encode())
+            if not self.screen.usable:
+                # Without the status line, mark where the new session starts.
+                bridge = find_bridge(self.control.bridges, port)
+                name = short_name(bridge["device"]) if bridge else "port"
+                self.screen.output(f"\r\n{DIM}[{name} :{port}]{RESET}\r\n".encode())
             self.update_status()
             try:
                 while not self.done.is_set() and port == self.port:
                     data = await reader.read(65536)
                     if not data:
                         break
-                    self.screen.output(data)
+                    if self._status_shows_serial():
+                        data = strip_serial_notices(data)
+                    if data:
+                        self.screen.output(data)
             except (OSError, ConnectionError):
                 pass
             finally:

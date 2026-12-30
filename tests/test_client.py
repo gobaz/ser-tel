@@ -12,6 +12,7 @@ from ser_tel_client import (
     parse_target,
     render_status,
     scan_output,
+    strip_serial_notices,
 )
 
 SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -176,3 +177,11 @@ def test_password_picker_delete(tmp_path):
     assert "d:delete" not in client.notice
     keys.feed(b"\x1b")
     assert keys.mode == "normal"
+
+
+def test_strip_serial_notices():
+    """Server notices vanish; surrounding device output is kept."""
+    data = b"abc\r\n[serial] lost\r\n\r\n[serial] reconnected\r\nlogin: "
+    assert strip_serial_notices(data) == b"abclogin: "
+    other = b"[serial] lost but not a notice"
+    assert strip_serial_notices(other) == other
