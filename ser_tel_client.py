@@ -110,6 +110,21 @@ def save_password(path: Path, password: str) -> bool:
     return True
 
 
+def remove_password(path: Path, password: str) -> bool:
+    """Delete every copy of a password from the store; return False on failure."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        kept = "".join(line + "\n" for line in lines if line != password)
+        temp = path.with_name(path.name + ".tmp")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(kept)
+        os.replace(temp, path)
+    except OSError:
+        return False
+    return True
+
+
 def fit_segments(segments, width: int) -> str:
     """Join (text, style) pieces, truncated to `width` visible characters."""
     out = []
@@ -520,7 +535,8 @@ class KeyHandler:  # pylint: disable=too-few-public-methods
     """Turns keyboard input into device bytes or client actions.
 
     Modes: normal (pass-through), prefix (after Ctrl-]), picker (choose a
-    saved password), input (type a new password).
+    saved password), delete (remove a saved password), input (type a new
+    password).
     """
 
     def __init__(self, client, store: Path):
@@ -574,25 +590,52 @@ class KeyHandler:  # pylint: disable=too-few-public-methods
             if action is not None:
                 action()
 
-    def _open_picker(self):
+    def _open_picker(self, seed: bool = True, note: str = ""):
         self.passwords = load_passwords(self.store)
         current = self.client.current_password()
-        if not self.passwords and current and save_password(self.store, current):
+        if seed and not self.passwords and current and save_password(self.store, current):
             self.passwords = [current]
         self.passwords = self.passwords[:MAX_PICKER_PASSWORDS]
-        choices = [f"{i}:{pw}" for i, pw in enumerate(self.passwords, 1)]
         self.mode = "picker"
-        self.client.set_notice(" ".join(["password:", *choices, " n:new  Esc:cancel"]))
+        extra = "  n:new  d:delete  Esc:cancel" if self.passwords else "  n:new  Esc:cancel"
+        prefix = f"{note} │ " if note else ""
+        self.client.set_notice(prefix + " ".join(["password:", *self._choices()]) + extra)
+
+    def _choices(self) -> list[str]:
+        return [f"{i}:{pw}" for i, pw in enumerate(self.passwords, 1)]
+
+    def _picked(self, char: str) -> Optional[str]:
+        """Saved password for a digit key, if there is one."""
+        if char.isdigit() and 1 <= int(char) <= len(self.passwords):
+            return self.passwords[int(char) - 1]
+        return None
 
     def _key_picker(self, byte: int):
         self._finish()
         char = chr(byte)
-        if char.isdigit() and 1 <= int(char) <= len(self.passwords):
-            self.client.apply_password(self.passwords[int(char) - 1])
+        picked = self._picked(char)
+        if picked is not None:
+            self.client.apply_password(picked)
         elif char == "n":
             self.typed.clear()
             self.mode = "input"
             self._show_input()
+        elif char == "d" and self.passwords:
+            self.mode = "delete"
+            self.client.set_notice(" ".join(["delete:", *self._choices()]) + "  Esc:back")
+
+    def _key_delete(self, byte: int):
+        picked = self._picked(chr(byte))
+        if picked is None:
+            # Esc or any other key: back to the picker.
+            self._open_picker(seed=False)
+            return
+        if remove_password(self.store, picked):
+            note = f"deleted {picked}"
+        else:
+            note = f"could not update {self.store}"
+        # Stay in the picker so more entries can be deleted or one picked.
+        self._open_picker(seed=False, note=note)
 
     def _show_input(self):
         self.client.set_notice(f"new password: {'*' * len(self.typed)}  Enter:set Esc:cancel")

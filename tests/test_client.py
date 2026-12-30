@@ -180,3 +180,33 @@ def test_password_picker_and_new_password(tmp_path):
     keys.feed(b"\x1dwnabc\x1b")
     assert client.calls[-1] == ("apply_password", "secret")
     assert keys.mode == "normal"
+
+
+def test_password_picker_delete(tmp_path):
+    """d + digit removes a saved password and keeps the picker open."""
+    store = tmp_path / "passwords"
+    store.write_text("admin01\nsecret\nother\n", encoding="utf-8")
+    store.chmod(0o600)
+    client = FakeClient()
+    keys = KeyHandler(client, store=store)
+
+    keys.feed(b"\x1dw")
+    assert "d:delete" in client.notice
+    keys.feed(b"d")
+    assert client.notice.startswith("delete: 1:admin01 2:secret 3:other")
+    keys.feed(b"2")
+    assert load_passwords(store) == ["admin01", "other"]
+    assert store.stat().st_mode & 0o777 == 0o600
+    assert client.notice.startswith("deleted secret │ password: 1:admin01 2:other")
+    assert keys.mode == "picker"
+
+    # Esc in delete mode goes back to the picker; a digit there still picks.
+    keys.feed(b"d\x1b2")
+    assert client.calls[-1] == ("apply_password", "other")
+
+    # Deleting everything does not re-seed while the picker stays open.
+    keys.feed(b"\x1dwd1d1")
+    assert not load_passwords(store)
+    assert "d:delete" not in client.notice
+    keys.feed(b"\x1b")
+    assert keys.mode == "normal"

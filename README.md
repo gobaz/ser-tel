@@ -223,7 +223,7 @@ the auto-login state of the current tty.
 | `Ctrl-]` `1`-`9` | Switch this terminal to the Nth tty in the status line |
 | `Ctrl-]` `n` / `p` | Next / previous tty |
 | `Ctrl-]` `a` | Turn auto-login on/off for the current tty |
-| `Ctrl-]` `w` | Pick the auto-login password: a digit chooses a saved one, `n` types a new one |
+| `Ctrl-]` `w` | Pick the auto-login password: a digit chooses a saved one, `n` types a new one, `d` then a digit deletes a saved one |
 | `Ctrl-]` `s` | Hide/show the status line (gives the device the full screen) |
 | `Ctrl-]` `r` | Redraw the status line |
 | `Ctrl-]` `q` | Quit |
@@ -234,7 +234,7 @@ Notes:
 - The client reconnects by itself if `ser-tel` restarts.
 - The device's screen starts on row 2: the client shifts cursor positioning, scroll regions and cursor position reports by one row, so `clear` and full-screen programs stay below the status line. Hiding the status line (`Ctrl-] s`) turns the shift off.
 - Without the control socket (older server or `-s ''`), the client still works as a plain Telnet client; the status line shows `control n/a`.
-- Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password.
+- Typed passwords are saved to `~/.config/ser-tel/passwords` (one per line, mode `0600`). The list starts with the server's current password. Delete entries with `Ctrl-]` `w` `d` and a digit, or edit the file.
 - The status line shows the active password. The server still never logs it.
 - The client sets the `SER_TEL` user variable (OSC 1337), which WezTerm can use for tab titles and hotkeys. Other terminals ignore it.
 
